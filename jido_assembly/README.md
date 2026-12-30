@@ -43,6 +43,10 @@ mix holo
 
 Then open [`localhost:4000`](http://localhost:4000).
 
+With Nix, `nix develop` provides Erlang/OTP, Elixir, Node.js, SQLite, and Elan
+(for the Lynx laws below) on x86-64 Linux. The shell keeps Mix and Hex state in
+`.nix-mix/` and `.nix-hex/`. For direnv, use an `.envrc` containing `use flake`.
+
 Use `mix holo` instead of `mix phx.server` when working on Hologram pages. In
 dev and test, Hologram only starts when `HOLOGRAM_START=1`, which `mix holo`
 sets for you.
@@ -184,6 +188,28 @@ delivery, or cross-tab realtime updates. Keep Playwright for the end-to-end
 checks that matter to a chat product: two browser sessions, realtime sends,
 room creation propagation, mobile layout, focus/keyboard behavior, and visual
 overflow.
+
+### Lynx laws
+
+`laws/` holds [Lynx](https://github.com/josevalim/lynx) laws, which Lean
+checks for every input or every interleaving instead of for examples:
+
+- `laws/agents/policy_test.exs` proves the agent safety caps in
+  `Jido.Assembly.Agents.Policy`: one to three agents per round, one or two
+  rounds per prompt, and no round admitted without a prompt or past the limit.
+- `laws/presence/sessions_test.exs` model-checks the session rules in
+  `Jido.Assembly.Presence.Sessions` with concurrent browser tabs over any number
+  of turns: joined and left signals always agree with who is online.
+
+Lynx needs Lean, so it only builds under the `laws` Mix target and plain
+`mix test` never requires it. Install Elan (included in `nix develop`), then:
+
+```sh
+MIX_TARGET=laws mix test --only laws
+```
+
+The first run builds Lynx's Lean library, which takes about 20 minutes. Later
+runs take a few minutes.
 
 `Hologram.Test.setup/0` exists for browser/feature tests, but the current
 feature-test story is still not as mature as Phoenix LiveView's built-in test

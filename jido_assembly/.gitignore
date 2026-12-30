@@ -47,3 +47,8 @@ jido_assembly-*.tar
 # In case you use Node.js/npm, you want to ignore these.
 npm-debug.log
 /assets/node_modules/
+
+# Nix development shell state (see flake.nix).
+/.nix-mix/
+/.nix-hex/
+/.direnv/

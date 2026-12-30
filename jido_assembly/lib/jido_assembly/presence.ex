@@ -8,7 +8,7 @@ defmodule Jido.Assembly.Presence do
 
   use GenServer
 
-  alias Jido.Assembly.Presence.{Session, SessionSupervisor}
+  alias Jido.Assembly.Presence.{Session, SessionSupervisor, Sessions}
   alias Jido.Assembly.Seeds
 
   @heartbeat_interval_ms 15_000
@@ -80,11 +80,9 @@ defmodule Jido.Assembly.Presence do
   def handle_call({:mark_left, user_id, _opts}, _from, state) do
     online_before = online_user_ids(state)
 
-    {removed, kept} =
-      Enum.split_with(state.sessions, fn {_id, session} -> session.user_id == user_id end)
-
+    {removed, kept} = Sessions.drop_user(state.sessions, user_id)
     Enum.each(removed, fn {_id, session} -> stop_session(session.pid) end)
-    next = %{state | sessions: Map.new(kept)}
+    next = %{state | sessions: kept}
     signals = leave_signals(user_id, online_before, online_user_ids(next))
     presence = project(next)
     notify(:leave, presence, signals)
@@ -98,20 +96,15 @@ defmodule Jido.Assembly.Presence do
 
   @impl true
   def handle_info(:prune, state) do
-    now = now_ms()
-
-    {expired, active} =
-      Enum.split_with(state.sessions, fn {_id, session} -> session.expires_at_ms <= now end)
-
+    {expired, active} = Sessions.drop_expired(state.sessions, now_ms())
     online_before = online_user_ids(state)
     Enum.each(expired, fn {_id, session} -> stop_session(session.pid) end)
-    next = %{state | sessions: Map.new(active)}
+    next = %{state | sessions: active}
     online_after = online_user_ids(next)
 
     signals =
       expired
-      |> Enum.map(fn {_id, session} -> session.user_id end)
-      |> Enum.uniq()
+      |> Sessions.left_user_ids(online_before, online_after)
       |> Enum.flat_map(&leave_signals(&1, online_before, online_after))
 
     if signals != [], do: notify(:expired, project(next), signals)
@@ -132,7 +125,7 @@ defmodule Jido.Assembly.Presence do
       %{user_id: ^user_id, pid: pid} = current ->
         with :ok <- Session.update(pid, metadata) do
           next = %{current | room_id: room_id, expires_at_ms: expires_at_ms}
-          {:ok, put_in(state.sessions[session_id], next)}
+          {:ok, %{state | sessions: Sessions.put(state.sessions, session_id, next)}}
         end
 
       nil ->
@@ -160,7 +153,7 @@ defmodule Jido.Assembly.Presence do
           expires_at_ms: expires_at_ms
         }
 
-        {:ok, put_in(state.sessions[session_id], session)}
+        {:ok, %{state | sessions: Sessions.put(state.sessions, session_id, session)}}
 
       {:error, reason} ->
         {:error, {:presence_track_failed, reason}}
@@ -168,9 +161,7 @@ defmodule Jido.Assembly.Presence do
   end
 
   defp transition_signals(user_id, room_id, before) do
-    if user_id in before do
-      []
-    else
+    if Sessions.joined?(user_id, before) do
       [
         signal("jido.assembly.presence.joined", user_id, room_id, %{state: "online"}),
         signal("jido.assembly.presence.changed", user_id, room_id, %{
@@ -178,11 +169,13 @@ defmodule Jido.Assembly.Presence do
           to: "online"
         })
       ]
+    else
+      []
     end
   end
 
   defp leave_signals(user_id, before, after_ids) do
-    if user_id in before and user_id not in after_ids do
+    if Sessions.left?(user_id, before, after_ids) do
       [
         signal("jido.assembly.presence.left", user_id, nil, %{state: "offline"}),
         signal("jido.assembly.presence.changed", user_id, nil, %{from: "online", to: "offline"})
@@ -209,13 +202,7 @@ defmodule Jido.Assembly.Presence do
     }
   end
 
-  defp online_user_ids(state) do
-    state.sessions
-    |> Map.values()
-    |> Enum.map(& &1.user_id)
-    |> Enum.uniq()
-    |> Enum.sort()
-  end
+  defp online_user_ids(state), do: Sessions.online_user_ids(state.sessions)
 
   defp stop_session(pid) do
     case DynamicSupervisor.terminate_child(SessionSupervisor, pid) do

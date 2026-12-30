@@ -10,10 +10,9 @@ defmodule Jido.Assembly.Agents do
   """
 
   alias Jido.Assembly.{Chat, ChatRuntime, Seeds}
+  alias Jido.Assembly.Agents.Policy
 
   @model "anthropic:claude-haiku-4-5"
-  @max_agents_per_round 3
-  @max_rounds_per_prompt 2
   @max_reply_chars 420
   @recent_message_count 10
   @default_timeout_ms 30_000
@@ -38,8 +37,8 @@ defmodule Jido.Assembly.Agents do
       enabled: scripted_mode?() or api_key_present?(),
       model: model_label(),
       safety: %{
-        max_agents_per_round: @max_agents_per_round,
-        max_rounds_per_prompt: @max_rounds_per_prompt,
+        max_agents_per_round: Policy.max_agents_per_round(),
+        max_rounds_per_prompt: Policy.max_rounds_per_prompt(),
         max_reply_chars: @max_reply_chars,
         recent_message_count: @recent_message_count
       },
@@ -51,9 +50,7 @@ defmodule Jido.Assembly.Agents do
     opts = Keyword.merge(runtime_options(), normalize_opts(opts))
     round_id = "agent-round:#{System.unique_integer([:positive])}"
 
-    max_agents =
-      opts |> Keyword.get(:max_agents, @max_agents_per_round) |> clamp(1, @max_agents_per_round)
-
+    max_agents = Policy.agent_count(Keyword.get(opts, :max_agents, Policy.max_agents_per_round()))
     agents = all() |> Enum.take(max_agents)
 
     cond do
@@ -66,30 +63,25 @@ defmodule Jido.Assembly.Agents do
       true ->
         with {:ok, room} <- ChatRuntime.get_room(room_id) do
           round_limit =
-            opts
-            |> Keyword.get(:round_limit, @max_rounds_per_prompt)
-            |> clamp(1, @max_rounds_per_prompt)
+            Policy.round_limit(Keyword.get(opts, :round_limit, Policy.max_rounds_per_prompt()))
 
           prompt_message_id =
             Keyword.get(opts, :prompt_message_id) || latest_human_prompt_id(room.id)
 
           completed_rounds = prompt_message_id && rounds_for_prompt(room.id, prompt_message_id)
 
-          cond do
-            is_nil(prompt_message_id) ->
-              {:error, :missing_prompt}
+          case Policy.admit_round(prompt_message_id, completed_rounds, round_limit) do
+            {:error, reason} ->
+              {:error, reason}
 
-            completed_rounds >= round_limit ->
-              {:error, {:round_limit_reached, round_limit}}
-
-            true ->
+            {:ok, round_index} ->
               transcript = transcript_for(room.id, prompt_message_id)
               inter_agent_enabled = Keyword.get(opts, :inter_agent_enabled, true)
 
               opts =
                 opts
                 |> Keyword.put(:prompt_message_id, prompt_message_id)
-                |> Keyword.put(:round_index, completed_rounds + 1)
+                |> Keyword.put(:round_index, round_index)
                 |> Keyword.put(:round_limit, round_limit)
 
               agents
@@ -119,7 +111,7 @@ defmodule Jido.Assembly.Agents do
                      room_id: room.id,
                      prompt_message_id: prompt_message_id,
                      round_id: round_id,
-                     round_index: completed_rounds + 1,
+                     round_index: round_index,
                      round_limit: round_limit,
                      agents: Enum.map(agents, &agent_view/1),
                      messages: messages,
@@ -431,9 +423,4 @@ defmodule Jido.Assembly.Agents do
   defp normalize_opts(opts) when is_list(opts), do: opts
   defp normalize_opts(opts) when is_map(opts), do: Map.to_list(opts)
   defp normalize_opts(_opts), do: []
-
-  defp clamp(value, min, max) when is_integer(value),
-    do: value |> Kernel.max(min) |> Kernel.min(max)
-
-  defp clamp(_value, _min, max), do: max
 end

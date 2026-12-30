@@ -7,6 +7,7 @@ defmodule Jido.Assembly.MixProject do
       version: "0.1.0",
       elixir: ">= 1.18.0 and < 2.0.0",
       elixirc_paths: elixirc_paths(Mix.env()),
+      test_paths: test_paths(Mix.target()),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       # No patched Hex release is available for this Gun advisory.
@@ -40,6 +41,11 @@ defmodule Jido.Assembly.MixProject do
   defp elixirc_paths(:test), do: ["app", "lib", "test/support"]
   defp elixirc_paths(_), do: ["app", "lib"]
 
+  # Lynx proofs need Lean, so they live in laws/ and only run under the `laws`
+  # target: `MIX_TARGET=laws mix test`. Plain `mix test` never builds Lynx.
+  defp test_paths(:laws), do: ["laws"]
+  defp test_paths(_), do: ["test"]
+
   # Specifies your project dependencies.
   #
   # Type `mix help deps` for examples and options.
@@ -66,6 +72,7 @@ defmodule Jido.Assembly.MixProject do
       {:req_llm, "~> 1.30"},
       {:dotenvy, "~> 1.1"},
       {:lazy_html, "~> 0.1.12", only: :test},
+      {:lynx, "~> 0.3.1", only: :test, targets: :laws},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
       {:req, "~> 0.7.2", override: true},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
